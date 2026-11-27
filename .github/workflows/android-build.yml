@@ -8,29 +8,24 @@ on:
         description: Build ID
         required: true
         type: string
-
       project_path:
-        description: Uploaded project folder
+        description: Project folder
         required: true
         type: string
-
       format:
         description: apk, aab or both
         required: true
         type: string
-
       project_name:
-        description: Application name
+        description: App name
         required: true
         type: string
-
       config_json:
-        description: App configuration
+        description: App configuration JSON
         required: false
         type: string
-
       permissions_json:
-        description: Android permissions
+        description: Android permissions JSON
         required: false
         type: string
 
@@ -74,11 +69,18 @@ jobs:
           from xml.sax.saxutils import escape
 
           source = Path(os.environ["PROJECT_PATH"]).resolve()
+
           if not source.is_dir():
-              raise SystemExit("Uploaded project folder not found")
+              raise SystemExit("Project folder not found")
 
           config = json.loads(os.environ.get("CONFIG_JSON") or "{}")
           permissions = json.loads(os.environ.get("PERMISSIONS_JSON") or "[]")
+
+          if not isinstance(config, dict):
+              raise SystemExit("Invalid app configuration")
+
+          if not isinstance(permissions, list):
+              raise SystemExit("Invalid permissions list")
 
           app_name = str(
               config.get("appName") or
@@ -99,7 +101,7 @@ jobs:
               raise SystemExit("Invalid Android package name")
 
           if not (source / "index.html").is_file():
-              raise SystemExit("index.html must be in the project root")
+              raise SystemExit("index.html missing from project root")
 
           allowed = {
               "CAMERA": "android.permission.CAMERA",
@@ -121,16 +123,15 @@ jobs:
               "WRITE_EXTERNAL_STORAGE": "android.permission.WRITE_EXTERNAL_STORAGE"
           }
 
-          selected = set()
+          selected = {"android.permission.INTERNET"}
 
           for item in permissions:
               key = str(item).upper().split(".")[-1]
               if key in allowed:
                   selected.add(allowed[key])
 
-          selected.add("android.permission.INTERNET")
-
           permission_xml = []
+
           for permission in sorted(selected):
               if permission.endswith("READ_EXTERNAL_STORAGE"):
                   permission_xml.append(
@@ -149,6 +150,7 @@ jobs:
                   )
 
           root = Path("android-project")
+
           if root.exists():
               shutil.rmtree(root)
 
@@ -156,6 +158,9 @@ jobs:
           assets.mkdir(parents=True)
 
           shutil.copytree(source, assets, dirs_exist_ok=True)
+
+          app = root / "app"
+          app.mkdir(parents=True, exist_ok=True)
 
           (root / "settings.gradle").write_text("""
           pluginManagement {
@@ -165,6 +170,7 @@ jobs:
                   gradlePluginPortal()
               }
           }
+
           dependencyResolutionManagement {
               repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories {
@@ -172,6 +178,7 @@ jobs:
                   mavenCentral()
               }
           }
+
           rootProject.name = "SaikoAndroid"
           include(":app")
           """)
@@ -186,9 +193,6 @@ jobs:
           org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
           android.useAndroidX=true
           """)
-
-          app = root / "app"
-          app.mkdir()
 
           (app / "build.gradle").write_text(f"""
           plugins {{
@@ -210,7 +214,7 @@ jobs:
           """)
 
           java_dir = app / "src/main/java" / Path(*package_name.split("."))
-          java_dir.mkdir(parents=True)
+          java_dir.mkdir(parents=True, exist_ok=True)
 
           activity = r'''
           package PACKAGE_NAME;
@@ -264,21 +268,64 @@ jobs:
               activity.replace("PACKAGE_NAME", package_name)
           )
 
+          icon_attribute = 'android:icon="@drawable/ic_launcher"'
+
+          icon_path = config.get("iconPath")
+
+          if icon_path:
+              icon_file = (source / str(icon_path)).resolve()
+
+              if not icon_file.is_relative_to(source):
+                  raise SystemExit("Invalid icon path")
+
+              if not icon_file.is_file() or icon_file.suffix.lower() != ".png":
+                  raise SystemExit("Icon must be a PNG file")
+
+              icon_dir = root / "app/src/main/res/mipmap-xxxhdpi"
+              icon_dir.mkdir(parents=True, exist_ok=True)
+
+              shutil.copy2(icon_file, icon_dir / "ic_launcher.png")
+              icon_attribute = 'android:icon="@mipmap/ic_launcher"'
+
+          else:
+              drawable = root / "app/src/main/res/drawable"
+              drawable.mkdir(parents=True, exist_ok=True)
+
+              (drawable / "ic_launcher.xml").write_text("""
+              <vector xmlns:android="http://schemas.android.com/apk/res/android"
+                  android:width="48dp"
+                  android:height="48dp"
+                  android:viewportWidth="48"
+                  android:viewportHeight="48">
+                  <path
+                      android:fillColor="#101A17"
+                      android:pathData="M0,0h48v48h-48z"/>
+                  <path
+                      android:fillColor="#00E6A0"
+                      android:pathData="M24,7L40,36H8z"/>
+              </vector>
+              """)
+
           manifest = f'''<?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               {''.join(permission_xml)}
+
               <application
                   android:label="{escape(app_name)}"
+                  {icon_attribute}
                   android:theme="@android:style/Theme.Material.Light.NoActionBar"
                   android:usesCleartextTraffic="true"
                   android:allowBackup="false">
+
                   <activity
                       android:name=".MainActivity"
                       android:exported="true">
+
                       <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
+
                   </activity>
               </application>
           </manifest>
@@ -288,25 +335,71 @@ jobs:
           manifest_path.parent.mkdir(parents=True, exist_ok=True)
           manifest_path.write_text(manifest)
 
-          print("Android project prepared successfully")
+          print("Android project prepared")
           print("App:", app_name)
           print("Package:", package_name)
+          print("Icon:", icon_path or "Default Saiko icon")
           PY
 
-      - name: Build Android App
+      - name: Configure Release Signing
+        env:
+          SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          set -e
+
+          if [ -z "$SIGNING_KEY_BASE64" ] || \
+             [ -z "$SIGNING_STORE_PASSWORD" ] || \
+             [ -z "$SIGNING_KEY_ALIAS" ] || \
+             [ -z "$SIGNING_KEY_PASSWORD" ]; then
+            echo "Signing secrets are missing"
+            exit 1
+          fi
+
+          echo "$SIGNING_KEY_BASE64" | base64 -d \
+            > android-project/app/release-key.jks
+
+          cat >> android-project/app/build.gradle <<'EOF'
+
+          android {
+              signingConfigs {
+                  release {
+                      storeFile file("release-key.jks")
+                      storePassword System.getenv("SIGNING_STORE_PASSWORD")
+                      keyAlias System.getenv("SIGNING_KEY_ALIAS")
+                      keyPassword System.getenv("SIGNING_KEY_PASSWORD")
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                      minifyEnabled false
+                  }
+              }
+          }
+          EOF
+
+      - name: Build Signed Android App
         env:
           BUILD_FORMAT: ${{ inputs.format }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
+          set -e
           cd android-project
 
           if [ "$BUILD_FORMAT" = "apk" ]; then
-            gradle --no-daemon assembleDebug
+            gradle --no-daemon assembleRelease
 
           elif [ "$BUILD_FORMAT" = "aab" ]; then
             gradle --no-daemon bundleRelease
 
           elif [ "$BUILD_FORMAT" = "both" ]; then
-            gradle --no-daemon assembleDebug bundleRelease
+            gradle --no-daemon assembleRelease bundleRelease
 
           else
             echo "Invalid build format"
@@ -318,10 +411,11 @@ jobs:
           BUILD_FORMAT: ${{ inputs.format }}
           BUILD_ID: ${{ inputs.build_id }}
         run: |
+          set -e
           mkdir -p output
 
           if [ "$BUILD_FORMAT" = "apk" ] || [ "$BUILD_FORMAT" = "both" ]; then
-            cp android-project/app/build/outputs/apk/debug/app-debug.apk \
+            cp android-project/app/build/outputs/apk/release/app-release.apk \
               "output/${BUILD_ID}.apk"
           fi
 
@@ -330,7 +424,6 @@ jobs:
               "output/${BUILD_ID}.aab"
           fi
 
-          echo "Build files collected:"
           ls -lh output
 
       - name: Upload APK and AAB
