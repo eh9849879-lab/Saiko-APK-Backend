@@ -12,32 +12,22 @@ function authorized(req) {
 
 export default async function handler(req, res) {
   if (req.method !== "GET") {
-    return res.status(405).json({
-      success: false,
-      message: "GET method required"
-    });
+    return res.status(405).json({ success: false, message: "GET required" });
   }
 
   if (!authorized(req)) {
-    return res.status(401).json({
-      success: false,
-      message: "Invalid API key"
-    });
+    return res.status(401).json({ success: false, message: "Invalid API key" });
   }
 
   try {
     const buildId = String(req.query.buildId || "");
 
     if (!/^[a-f0-9-]{36}$/i.test(buildId)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid build ID"
-      });
+      return res.status(400).json({ success: false, message: "Invalid build ID" });
     }
 
     const github = getGitHub();
     const { owner, repo } = getRepoConfig();
-
     const branch = `build-${buildId}`;
 
     const { data } = await github.actions.listWorkflowRuns({
@@ -56,9 +46,27 @@ export default async function handler(req, res) {
         buildId,
         status: "queued",
         progress: 5,
-        message: "Waiting for GitHub Actions"
+        downloadUrl: null
       });
     }
+
+    const { data: jobsData } = await github.actions.listJobsForWorkflowRun({
+      owner,
+      repo,
+      run_id: run.id,
+      per_page: 100
+    });
+
+    const jobs = jobsData.jobs.map(job => ({
+      name: job.name,
+      status: job.status,
+      conclusion: job.conclusion,
+      steps: (job.steps || []).map(step => ({
+        name: step.name,
+        status: step.status,
+        conclusion: step.conclusion
+      }))
+    }));
 
     let status = "running";
     let progress = 50;
@@ -66,16 +74,28 @@ export default async function handler(req, res) {
     if (run.status === "queued") {
       status = "queued";
       progress = 5;
-    } else if (run.status === "in_progress") {
-      status = "running";
-      progress = 50;
     } else if (run.status === "completed") {
-      if (run.conclusion === "success") {
-        status = "completed";
-        progress = 100;
-      } else {
-        status = "failed";
-        progress = 100;
+      status = run.conclusion === "success" ? "completed" : "failed";
+      progress = 100;
+    }
+
+    let downloadUrl = null;
+
+    if (status === "completed") {
+      const { data: artifactsData } =
+        await github.actions.listWorkflowRunArtifacts({
+          owner,
+          repo,
+          run_id: run.id
+        });
+
+      const artifact = artifactsData.artifacts.find(
+        item => item.name === `saiko-build-${buildId}` && !item.expired
+      );
+
+      if (artifact) {
+        downloadUrl =
+          `/api/builds/download?buildId=${encodeURIComponent(buildId)}`;
       }
     }
 
@@ -85,17 +105,17 @@ export default async function handler(req, res) {
       status,
       progress,
       message: run.conclusion || run.status,
-      logs: [],
-      downloadUrl: null,
-      runUrl: run.html_url
+      downloadUrl,
+      runUrl: run.html_url,
+      jobs
     });
 
   } catch (error) {
-    console.error("BUILD STATUS ERROR:", error);
-
+    console.error("STATUS ERROR:", error);
     return res.status(500).json({
       success: false,
       message: error.message || "Status check failed"
     });
   }
-          }
+      }
+             
