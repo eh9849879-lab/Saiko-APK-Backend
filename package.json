@@ -6,6 +6,7 @@
   "type": "module",
   "dependencies": {
     "@octokit/rest": "^21.1.1",
-    "busboy": "^1.6.0"
+    "busboy": "^1.6.0",
+    "libsodium-wrappers": "^0.7.15"
   }
 }
