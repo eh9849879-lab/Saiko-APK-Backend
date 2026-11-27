@@ -1,0 +1,343 @@
+
+name: Saiko Android Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: Build ID
+        required: true
+        type: string
+
+      project_path:
+        description: Uploaded project folder
+        required: true
+        type: string
+
+      format:
+        description: apk, aab or both
+        required: true
+        type: string
+
+      project_name:
+        description: Application name
+        required: true
+        type: string
+
+      config_json:
+        description: App configuration
+        required: false
+        type: string
+
+      permissions_json:
+        description: Android permissions
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  android-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Project
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Prepare Android Project
+        env:
+          PROJECT_PATH: ${{ inputs.project_path }}
+          PROJECT_NAME: ${{ inputs.project_name }}
+          CONFIG_JSON: ${{ inputs.config_json }}
+          PERMISSIONS_JSON: ${{ inputs.permissions_json }}
+        run: |
+          python3 - <<'PY'
+          import os, json, re, shutil
+          from pathlib import Path
+          from xml.sax.saxutils import escape
+
+          source = Path(os.environ["PROJECT_PATH"]).resolve()
+          if not source.is_dir():
+              raise SystemExit("Uploaded project folder not found")
+
+          config = json.loads(os.environ.get("CONFIG_JSON") or "{}")
+          permissions = json.loads(os.environ.get("PERMISSIONS_JSON") or "[]")
+
+          app_name = str(
+              config.get("appName") or
+              os.environ.get("PROJECT_NAME") or
+              "SaikoApp"
+          )[:60]
+
+          package_name = str(
+              config.get("packageName") or
+              config.get("package") or
+              "com.innocentsaiko.myapp"
+          )
+
+          if not re.fullmatch(
+              r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+",
+              package_name
+          ):
+              raise SystemExit("Invalid Android package name")
+
+          if not (source / "index.html").is_file():
+              raise SystemExit("index.html must be in the project root")
+
+          allowed = {
+              "CAMERA": "android.permission.CAMERA",
+              "MICROPHONE": "android.permission.RECORD_AUDIO",
+              "RECORD_AUDIO": "android.permission.RECORD_AUDIO",
+              "LOCATION": "android.permission.ACCESS_FINE_LOCATION",
+              "ACCESS_FINE_LOCATION": "android.permission.ACCESS_FINE_LOCATION",
+              "ACCESS_COARSE_LOCATION": "android.permission.ACCESS_COARSE_LOCATION",
+              "CONTACTS": "android.permission.READ_CONTACTS",
+              "READ_CONTACTS": "android.permission.READ_CONTACTS",
+              "WRITE_CONTACTS": "android.permission.WRITE_CONTACTS",
+              "NOTIFICATIONS": "android.permission.POST_NOTIFICATIONS",
+              "POST_NOTIFICATIONS": "android.permission.POST_NOTIFICATIONS",
+              "VIBRATE": "android.permission.VIBRATE",
+              "READ_MEDIA_IMAGES": "android.permission.READ_MEDIA_IMAGES",
+              "READ_MEDIA_VIDEO": "android.permission.READ_MEDIA_VIDEO",
+              "READ_MEDIA_AUDIO": "android.permission.READ_MEDIA_AUDIO",
+              "READ_EXTERNAL_STORAGE": "android.permission.READ_EXTERNAL_STORAGE",
+              "WRITE_EXTERNAL_STORAGE": "android.permission.WRITE_EXTERNAL_STORAGE"
+          }
+
+          selected = set()
+
+          for item in permissions:
+              key = str(item).upper().split(".")[-1]
+              if key in allowed:
+                  selected.add(allowed[key])
+
+          selected.add("android.permission.INTERNET")
+
+          permission_xml = []
+          for permission in sorted(selected):
+              if permission.endswith("READ_EXTERNAL_STORAGE"):
+                  permission_xml.append(
+                      '<uses-permission android:name="' +
+                      permission + '" android:maxSdkVersion="32" />'
+                  )
+              elif permission.endswith("WRITE_EXTERNAL_STORAGE"):
+                  permission_xml.append(
+                      '<uses-permission android:name="' +
+                      permission + '" android:maxSdkVersion="28" />'
+                  )
+              else:
+                  permission_xml.append(
+                      '<uses-permission android:name="' +
+                      permission + '" />'
+                  )
+
+          root = Path("android-project")
+          if root.exists():
+              shutil.rmtree(root)
+
+          assets = root / "app/src/main/assets/www"
+          assets.mkdir(parents=True)
+
+          shutil.copytree(source, assets, dirs_exist_ok=True)
+
+          (root / "settings.gradle").write_text("""
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "SaikoAndroid"
+          include(":app")
+          """)
+
+          (root / "build.gradle").write_text("""
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          """)
+
+          (root / "gradle.properties").write_text("""
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          """)
+
+          app = root / "app"
+          app.mkdir()
+
+          (app / "build.gradle").write_text(f"""
+          plugins {{
+              id 'com.android.application'
+          }}
+
+          android {{
+              namespace '{package_name}'
+              compileSdk 35
+
+              defaultConfig {{
+                  applicationId '{package_name}'
+                  minSdk 23
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0'
+              }}
+          }}
+          """)
+
+          java_dir = app / "src/main/java" / Path(*package_name.split("."))
+          java_dir.mkdir(parents=True)
+
+          activity = r'''
+          package PACKAGE_NAME;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.view.ViewGroup;
+
+          public class MainActivity extends Activity {
+              private WebView webView;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  webView = new WebView(this);
+                  webView.setLayoutParams(new ViewGroup.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT,
+                      ViewGroup.LayoutParams.MATCH_PARENT
+                  ));
+
+                  WebSettings settings = webView.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setAllowFileAccess(true);
+                  settings.setAllowContentAccess(true);
+
+                  webView.setWebViewClient(new WebViewClient());
+                  webView.setWebChromeClient(new WebChromeClient());
+
+                  setContentView(webView);
+                  webView.loadUrl("file:///android_asset/www/index.html");
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (webView != null && webView.canGoBack()) {
+                      webView.goBack();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+          }
+          '''
+
+          (java_dir / "MainActivity.java").write_text(
+              activity.replace("PACKAGE_NAME", package_name)
+          )
+
+          manifest = f'''<?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              {''.join(permission_xml)}
+              <application
+                  android:label="{escape(app_name)}"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar"
+                  android:usesCleartextTraffic="true"
+                  android:allowBackup="false">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          '''
+
+          manifest_path = app / "src/main/AndroidManifest.xml"
+          manifest_path.parent.mkdir(parents=True, exist_ok=True)
+          manifest_path.write_text(manifest)
+
+          print("Android project prepared successfully")
+          print("App:", app_name)
+          print("Package:", package_name)
+          PY
+
+      - name: Build Android App
+        env:
+          BUILD_FORMAT: ${{ inputs.format }}
+        run: |
+          cd android-project
+
+          if [ "$BUILD_FORMAT" = "apk" ]; then
+            gradle --no-daemon assembleDebug
+
+          elif [ "$BUILD_FORMAT" = "aab" ]; then
+            gradle --no-daemon bundleRelease
+
+          elif [ "$BUILD_FORMAT" = "both" ]; then
+            gradle --no-daemon assembleDebug bundleRelease
+
+          else
+            echo "Invalid build format"
+            exit 1
+          fi
+
+      - name: Collect Build Files
+        env:
+          BUILD_FORMAT: ${{ inputs.format }}
+          BUILD_ID: ${{ inputs.build_id }}
+        run: |
+          mkdir -p output
+
+          if [ "$BUILD_FORMAT" = "apk" ] || [ "$BUILD_FORMAT" = "both" ]; then
+            cp android-project/app/build/outputs/apk/debug/app-debug.apk \
+              "output/${BUILD_ID}.apk"
+          fi
+
+          if [ "$BUILD_FORMAT" = "aab" ] || [ "$BUILD_FORMAT" = "both" ]; then
+            cp android-project/app/build/outputs/bundle/release/app-release.aab \
+              "output/${BUILD_ID}.aab"
+          fi
+
+          echo "Build files collected:"
+          ls -lh output
+
+      - name: Upload APK and AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: saiko-build-${{ inputs.build_id }}
+          path: output/*
+          if-no-files-found: error
+          retention-days: 7
+          
