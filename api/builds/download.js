@@ -12,19 +12,39 @@ function authorized(req) {
 }
 
 export default async function handler(req, res) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, X-API-Key"
+  );
+
+  if (req.method === "OPTIONS") {
+    return res.status(204).end();
+  }
+
   if (req.method !== "GET") {
-    return res.status(405).json({ success: false, message: "GET required" });
+    return res.status(405).json({
+      success: false,
+      message: "GET required"
+    });
   }
 
   if (!authorized(req)) {
-    return res.status(401).json({ success: false, message: "Invalid API key" });
+    return res.status(401).json({
+      success: false,
+      message: "Invalid API key"
+    });
   }
 
   try {
     const buildId = String(req.query.buildId || "");
 
     if (!/^[a-f0-9-]{36}$/i.test(buildId)) {
-      return res.status(400).json({ success: false, message: "Invalid build ID" });
+      return res.status(400).json({
+        success: false,
+        message: "Invalid build ID"
+      });
     }
 
     const github = getGitHub();
@@ -106,4 +126,4 @@ export default async function handler(req, res) {
     res.end();
   }
       }
-  
+        
