@@ -1,4 +1,3 @@
-
 {
   "name": "saiko-apk-backend",
   "version": "1.0.0",
@@ -7,6 +6,7 @@
   "dependencies": {
     "@octokit/rest": "^21.1.1",
     "busboy": "^1.6.0",
-    "libsodium-wrappers": "^0.7.15"
+    "libsodium-wrappers": "^0.7.15",
+    "fflate": "^0.8.2"
   }
 }
